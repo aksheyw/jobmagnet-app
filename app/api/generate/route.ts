@@ -5,10 +5,8 @@ import { generateShortId } from "@/lib/short-id";
 import { startOrchestration, OrchestrateError } from "@/lib/vps/orchestrate";
 import {
   getClientIp,
-  dailyBucketKey,
   secondsUntilNextUtcDay,
-  checkRateLimit,
-  GEN_DAILY_LIMIT,
+  checkDailyLimits,
   RATE_LIMIT_TTL_SECONDS,
 } from "@/lib/rate-limit";
 
@@ -97,34 +95,37 @@ export async function POST(req: Request) {
   // the platform always sets x-forwarded-for. We skip the cap for "unknown" so those
   // non-public callers don't all collapse into one shared bucket and DoS each other.
   // (Revisit if ever deployed off Vercel — there "unknown" would disable the cap.)
+  //
+  // A second, global daily budget covers every visitor together, so rotating IP
+  // addresses cannot drain the quota either. Both live in checkDailyLimits.
   const now = new Date();
-  const clientIp = getClientIp(req.headers);
-  if (clientIp !== "unknown") {
-    const rateLimit = await checkRateLimit(
-      async (key) => {
-        const { data, error } = await supabase.rpc("increment_rate_limit", {
-          p_key: key,
-          p_ttl_seconds: RATE_LIMIT_TTL_SECONDS,
-        });
-        if (error) throw error;
-        return Number(data);
+  const limits = await checkDailyLimits(
+    async (key) => {
+      const { data, error } = await supabase.rpc("increment_rate_limit", {
+        p_key: key,
+        p_ttl_seconds: RATE_LIMIT_TTL_SECONDS,
+      });
+      if (error) throw error;
+      return Number(data);
+    },
+    "gen",
+    getClientIp(req.headers),
+    now,
+  );
+  if (!limits.allowed) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          limits.blockedBy === "global"
+            ? "Today's free generations are all used up. This demo runs on a personal quota. Explore the example portfolios on the site, or try again tomorrow."
+            : "You've hit today's free generation limit. This runs on a personal quota — explore the example portfolios on the site, or try again tomorrow.",
       },
-      dailyBucketKey("gen", clientIp, now),
-      GEN_DAILY_LIMIT,
+      {
+        status: 429,
+        headers: { "Retry-After": String(secondsUntilNextUtcDay(now)) },
+      },
     );
-    if (!rateLimit.allowed) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error:
-            "You've hit today's free generation limit. This runs on a personal quota — explore the example portfolios on the site, or try again tomorrow.",
-        },
-        {
-          status: 429,
-          headers: { "Retry-After": String(secondsUntilNextUtcDay(now)) },
-        },
-      );
-    }
   }
 
   const shortId = generateShortId(10);

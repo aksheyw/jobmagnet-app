@@ -4,10 +4,8 @@ import { callVpsAgent, VpsClientError } from "@/lib/vps/client";
 import { createSupabaseAdmin } from "@/lib/supabase/server";
 import {
   getClientIp,
-  dailyBucketKey,
   secondsUntilNextUtcDay,
-  checkRateLimit,
-  GEN_DAILY_LIMIT,
+  checkDailyLimits,
   RATE_LIMIT_TTL_SECONDS,
 } from "@/lib/rate-limit";
 
@@ -45,36 +43,37 @@ export async function POST(req: Request) {
 
   // F92 (ripple): this is a public, unauthenticated endpoint that runs a Codex agent on
   // the shared ChatGPT Plus quota — same exposure as /api/generate — so it gets the same
-  // per-IP daily cap (separate "research" bucket). Not currently called by the UI.
+  // per-IP daily cap (separate "research" bucket) and draws on the same global daily
+  // budget. Not currently called by the UI.
   const now = new Date();
-  const clientIp = getClientIp(req.headers);
-  if (clientIp !== "unknown") {
-    const supabase = createSupabaseAdmin();
-    const rateLimit = await checkRateLimit(
-      async (key) => {
-        const { data, error } = await supabase.rpc("increment_rate_limit", {
-          p_key: key,
-          p_ttl_seconds: RATE_LIMIT_TTL_SECONDS,
-        });
-        if (error) throw error;
-        return Number(data);
+  const supabase = createSupabaseAdmin();
+  const limits = await checkDailyLimits(
+    async (key) => {
+      const { data, error } = await supabase.rpc("increment_rate_limit", {
+        p_key: key,
+        p_ttl_seconds: RATE_LIMIT_TTL_SECONDS,
+      });
+      if (error) throw error;
+      return Number(data);
+    },
+    "research",
+    getClientIp(req.headers),
+    now,
+  );
+  if (!limits.allowed) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          limits.blockedBy === "global"
+            ? "Today's free research runs are all used up. This runs on a personal quota. Try again tomorrow."
+            : "You've hit today's free research limit. This runs on a personal quota — try again tomorrow.",
       },
-      dailyBucketKey("research", clientIp, now),
-      GEN_DAILY_LIMIT,
+      {
+        status: 429,
+        headers: { "Retry-After": String(secondsUntilNextUtcDay(now)) },
+      },
     );
-    if (!rateLimit.allowed) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error:
-            "You've hit today's free research limit. This runs on a personal quota — try again tomorrow.",
-        },
-        {
-          status: 429,
-          headers: { "Retry-After": String(secondsUntilNextUtcDay(now)) },
-        },
-      );
-    }
   }
 
   try {
