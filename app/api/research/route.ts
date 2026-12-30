@@ -43,8 +43,8 @@ export async function POST(req: Request) {
 
   // F92 (ripple): this is a public, unauthenticated endpoint that runs a Codex agent on
   // the shared ChatGPT Plus quota — same exposure as /api/generate — so it gets the same
-  // per-IP daily cap (separate "research" bucket) and draws on the same global daily
-  // budget. Not currently called by the UI.
+  // per-IP daily cap (one bucket shared with /api/generate) and draws on the same
+  // global daily budget. Not currently called by the UI.
   const now = new Date();
   const supabase = createSupabaseAdmin();
   const limits = await checkDailyLimits(
@@ -56,7 +56,6 @@ export async function POST(req: Request) {
       if (error) throw error;
       return Number(data);
     },
-    "research",
     getClientIp(req.headers),
     now,
   );

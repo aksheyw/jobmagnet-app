@@ -8,6 +8,8 @@
  */
 
 // Generous daily cap per IP. Override with RATE_LIMIT_GEN_PER_DAY to relax for a demo.
+// The global budget below still applies, so raise RATE_LIMIT_GEN_GLOBAL_PER_DAY too.
+// A value of 0 (or anything not a number) falls back to the default; it is not an off switch.
 export const GEN_DAILY_LIMIT = Number(process.env.RATE_LIMIT_GEN_PER_DAY) || 10;
 
 // Global daily budget: total agent runs per UTC day across ALL visitors. The per-IP
@@ -42,6 +44,11 @@ export function dailyBucketKey(prefix: string, ip: string, now: Date): string {
   const day = now.toISOString().slice(0, 10);
   return `${prefix}:${ip}:${day}`;
 }
+
+// Every public route that starts an agent run counts against ONE per-IP bucket.
+// With a bucket per route, one visitor could use the cap once per route and take
+// most of the global budget alone.
+const RUN_BUCKET_PREFIX = "gen";
 
 /** Shared bucket key for the global daily budget: `runs:global:<UTC date>`. No IP in it. */
 export function globalDailyBucketKey(now: Date): string {
@@ -100,13 +107,13 @@ export interface DailyLimitsResult {
  * Apply both daily limits to one request: the per-IP cap, then the global budget.
  *
  * The per-IP check runs first, so a visitor who is already over their own cap does
- * not spend a slot from the shared global budget. An "unknown" IP means the request
+ * not spend a slot from the shared global budget. The per-IP bucket is shared by
+ * every route that calls this, so the cap is per visitor, not per visitor per route. An "unknown" IP means the request
  * did not come through Vercel (local dev), so both limits are skipped; see the
  * routes for why. Each check fails open on its own (see checkRateLimit).
  */
 export async function checkDailyLimits(
   increment: (key: string) => Promise<number>,
-  prefix: string,
   ip: string,
   now: Date,
   limits: { perIp: number; global: number } = {
@@ -118,7 +125,7 @@ export async function checkDailyLimits(
 
   const perIp = await checkRateLimit(
     increment,
-    dailyBucketKey(prefix, ip, now),
+    dailyBucketKey(RUN_BUCKET_PREFIX, ip, now),
     limits.perIp,
   );
   if (!perIp.allowed) return { allowed: false, blockedBy: "ip" };

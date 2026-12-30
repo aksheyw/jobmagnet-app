@@ -148,7 +148,7 @@ describe("checkDailyLimits", () => {
 
   it("allows a request under both limits and counts it in both buckets", async () => {
     const { increment, calls } = counter({});
-    const r = await checkDailyLimits(increment, "gen", "203.0.113.7", now, {
+    const r = await checkDailyLimits(increment, "203.0.113.7", now, {
       perIp: 10,
       global: 25,
     });
@@ -158,7 +158,7 @@ describe("checkDailyLimits", () => {
 
   it("blocks on the per-IP limit first and does NOT spend a global slot", async () => {
     const { increment, calls } = counter({ "gen:203.0.113.7:2026-12-30": 10 });
-    const r = await checkDailyLimits(increment, "gen", "203.0.113.7", now, {
+    const r = await checkDailyLimits(increment, "203.0.113.7", now, {
       perIp: 10,
       global: 25,
     });
@@ -168,25 +168,26 @@ describe("checkDailyLimits", () => {
 
   it("blocks a fresh IP once the global daily budget is used up", async () => {
     const { increment } = counter({ "runs:global:2026-12-30": 25 });
-    const r = await checkDailyLimits(increment, "gen", "198.51.100.9", now, {
+    const r = await checkDailyLimits(increment, "198.51.100.9", now, {
       perIp: 10,
       global: 25,
     });
     expect(r).toEqual({ allowed: false, blockedBy: "global" });
   });
 
-  it("shares the global bucket across route prefixes", async () => {
-    const { increment } = counter({ "runs:global:2026-12-30": 25 });
-    const r = await checkDailyLimits(increment, "research", "198.51.100.9", now, {
-      perIp: 10,
-      global: 25,
-    });
-    expect(r.blockedBy).toBe("global");
+  it("uses one per-IP bucket for every route, so the cap is per visitor", async () => {
+    const { increment, calls } = counter({});
+    await checkDailyLimits(increment, "203.0.113.7", now, { perIp: 10, global: 25 });
+    await checkDailyLimits(increment, "203.0.113.7", now, { perIp: 10, global: 25 });
+    expect(calls.filter((k) => k.startsWith("gen:"))).toEqual([
+      "gen:203.0.113.7:2026-12-30",
+      "gen:203.0.113.7:2026-12-30",
+    ]);
   });
 
   it("skips both limits for an unknown IP (local dev, not the public surface)", async () => {
     const { increment, calls } = counter({});
-    const r = await checkDailyLimits(increment, "gen", "unknown", now, {
+    const r = await checkDailyLimits(increment, "unknown", now, {
       perIp: 10,
       global: 25,
     });
@@ -200,7 +201,6 @@ describe("checkDailyLimits", () => {
       async () => {
         throw new Error("db down");
       },
-      "gen",
       "203.0.113.7",
       now,
       { perIp: 10, global: 25 },

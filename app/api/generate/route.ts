@@ -108,7 +108,6 @@ export async function POST(req: Request) {
       if (error) throw error;
       return Number(data);
     },
-    "gen",
     getClientIp(req.headers),
     now,
   );
