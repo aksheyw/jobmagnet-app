@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createSupabaseAdmin } from "@/lib/supabase/server";
+import { isShowcase } from "@/lib/showcase";
 
 export const runtime = "nodejs";
 
@@ -53,10 +54,10 @@ const BodySchema = z.discriminatedUnion("action", [
  *
  * Either action unlocks the Download button (PitchAgent hard gate).
  *
- * NOTE: This endpoint currently has NO auth — anyone with the short_id can
- * flip pitch_reviewed. That's acceptable for the MVP demo (the short_id is
- * effectively a bearer token). Day 4 Final adds device-token / magic-link
- * auth per spec §18.
+ * NOTE: This endpoint has no sign-in. Anyone with the short_id can change the
+ * pitch, because the short_id is an unguessable private link. That does not hold
+ * for the public demo portfolios, whose links are published, so those are
+ * read-only here (see lib/showcase.ts).
  */
 export async function POST(
   req: Request,
@@ -67,6 +68,13 @@ export async function POST(
     return NextResponse.json(
       { ok: false, error: "invalid short_id" },
       { status: 400 },
+    );
+  }
+
+  if (isShowcase(short_id)) {
+    return NextResponse.json(
+      { ok: false, error: "This is a showcase portfolio. It is read-only." },
+      { status: 403 },
     );
   }
 

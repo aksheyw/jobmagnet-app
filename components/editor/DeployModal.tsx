@@ -94,9 +94,9 @@ export function DeployModal({ open, onClose, generation }: DeployModalProps) {
         <div className="space-y-5 py-2">
           <Step number={1} title="Download your portfolio">
             {generation.zip_url ? (
+              // A fresh link is signed per click; the stored zip_url expires after 7 days.
               <a
-                href={generation.zip_url}
-                download
+                href={`/api/generations/${generation.short_id}/download`}
                 className="inline-flex items-center gap-2 rounded-md bg-slate-900 text-white text-sm font-medium px-4 py-2 hover:bg-slate-700 transition-colors"
               >
                 Download{sizeLabel ? ` (${sizeLabel})` : ""}
