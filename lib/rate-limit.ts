@@ -8,7 +8,17 @@
  */
 
 // Generous daily cap per IP. Override with RATE_LIMIT_GEN_PER_DAY to relax for a demo.
+// The global budget below still applies, so raise RATE_LIMIT_GEN_GLOBAL_PER_DAY too.
+// A value of 0 (or anything not a number) falls back to the default; it is not an off switch.
 export const GEN_DAILY_LIMIT = Number(process.env.RATE_LIMIT_GEN_PER_DAY) || 10;
+
+// Global daily budget: total agent runs per UTC day across ALL visitors. The per-IP
+// cap alone does not protect the shared quota from someone rotating IP addresses.
+// Override with RATE_LIMIT_GEN_GLOBAL_PER_DAY.
+// ponytail: one fixed number for every route. Raise it, or split it per route, if
+// real visitors start hitting "today's free generations are used up".
+export const GEN_GLOBAL_DAILY_LIMIT =
+  Number(process.env.RATE_LIMIT_GEN_GLOBAL_PER_DAY) || 25;
 
 // TTL on a daily counter row: comfortably covers the 24h window plus a cleanup grace.
 export const RATE_LIMIT_TTL_SECONDS = 60 * 60 * 48;
@@ -33,6 +43,16 @@ export function getClientIp(headers: Headers): string {
 export function dailyBucketKey(prefix: string, ip: string, now: Date): string {
   const day = now.toISOString().slice(0, 10);
   return `${prefix}:${ip}:${day}`;
+}
+
+// Every public route that starts an agent run counts against ONE per-IP bucket.
+// With a bucket per route, one visitor could use the cap once per route and take
+// most of the global budget alone.
+const RUN_BUCKET_PREFIX = "gen";
+
+/** Shared bucket key for the global daily budget: `runs:global:<UTC date>`. No IP in it. */
+export function globalDailyBucketKey(now: Date): string {
+  return `runs:global:${now.toISOString().slice(0, 10)}`;
 }
 
 /** Seconds until the daily bucket resets (next UTC midnight). Used for the Retry-After header. */
@@ -75,4 +95,47 @@ export async function checkRateLimit(
     console.error("[rate-limit] store error, failing open", err);
     return { allowed: true, count: 0, limit };
   }
+}
+
+export interface DailyLimitsResult {
+  allowed: boolean;
+  /** Which limit refused the request, or null when it is allowed. */
+  blockedBy: "ip" | "global" | null;
+}
+
+/**
+ * Apply both daily limits to one request: the per-IP cap, then the global budget.
+ *
+ * The per-IP check runs first, so a visitor who is already over their own cap does
+ * not spend a slot from the shared global budget. The per-IP bucket is shared by
+ * every route that calls this, so the cap is per visitor, not per visitor per route. An "unknown" IP means the request
+ * did not come through Vercel (local dev), so both limits are skipped; see the
+ * routes for why. Each check fails open on its own (see checkRateLimit).
+ */
+export async function checkDailyLimits(
+  increment: (key: string) => Promise<number>,
+  ip: string,
+  now: Date,
+  limits: { perIp: number; global: number } = {
+    perIp: GEN_DAILY_LIMIT,
+    global: GEN_GLOBAL_DAILY_LIMIT,
+  },
+): Promise<DailyLimitsResult> {
+  if (ip === "unknown") return { allowed: true, blockedBy: null };
+
+  const perIp = await checkRateLimit(
+    increment,
+    dailyBucketKey(RUN_BUCKET_PREFIX, ip, now),
+    limits.perIp,
+  );
+  if (!perIp.allowed) return { allowed: false, blockedBy: "ip" };
+
+  const global = await checkRateLimit(
+    increment,
+    globalDailyBucketKey(now),
+    limits.global,
+  );
+  if (!global.allowed) return { allowed: false, blockedBy: "global" };
+
+  return { allowed: true, blockedBy: null };
 }

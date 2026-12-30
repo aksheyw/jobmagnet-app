@@ -5,6 +5,9 @@ import {
   checkRateLimit,
   secondsUntilNextUtcDay,
   GEN_DAILY_LIMIT,
+  GEN_GLOBAL_DAILY_LIMIT,
+  globalDailyBucketKey,
+  checkDailyLimits,
 } from "./rate-limit";
 
 describe("getClientIp", () => {
@@ -108,5 +111,101 @@ describe("checkRateLimit", () => {
 describe("GEN_DAILY_LIMIT", () => {
   it("is a generous default (>= 10) so judges aren't blocked", () => {
     expect(GEN_DAILY_LIMIT).toBeGreaterThanOrEqual(10);
+  });
+});
+
+describe("globalDailyBucketKey", () => {
+  it("is one shared key per UTC day, with no IP in it", () => {
+    const now = new Date("2026-12-30T23:59:59Z");
+    expect(globalDailyBucketKey(now)).toBe("runs:global:2026-12-30");
+  });
+
+  it("rolls over at UTC midnight", () => {
+    expect(globalDailyBucketKey(new Date("2026-12-31T00:00:00Z"))).toBe(
+      "runs:global:2026-12-31",
+    );
+  });
+});
+
+describe("GEN_GLOBAL_DAILY_LIMIT", () => {
+  it("is above the per-IP limit, so one visitor cannot use up the whole day", () => {
+    expect(GEN_GLOBAL_DAILY_LIMIT).toBeGreaterThan(GEN_DAILY_LIMIT);
+  });
+});
+
+describe("checkDailyLimits", () => {
+  const now = new Date("2026-12-30T10:00:00Z");
+  const counter = (start: Record<string, number>) => {
+    const counts: Record<string, number> = { ...start };
+    const calls: string[] = [];
+    const increment = async (key: string) => {
+      calls.push(key);
+      counts[key] = (counts[key] ?? 0) + 1;
+      return counts[key];
+    };
+    return { increment, calls };
+  };
+
+  it("allows a request under both limits and counts it in both buckets", async () => {
+    const { increment, calls } = counter({});
+    const r = await checkDailyLimits(increment, "203.0.113.7", now, {
+      perIp: 10,
+      global: 25,
+    });
+    expect(r).toEqual({ allowed: true, blockedBy: null });
+    expect(calls).toEqual(["gen:203.0.113.7:2026-12-30", "runs:global:2026-12-30"]);
+  });
+
+  it("blocks on the per-IP limit first and does NOT spend a global slot", async () => {
+    const { increment, calls } = counter({ "gen:203.0.113.7:2026-12-30": 10 });
+    const r = await checkDailyLimits(increment, "203.0.113.7", now, {
+      perIp: 10,
+      global: 25,
+    });
+    expect(r).toEqual({ allowed: false, blockedBy: "ip" });
+    expect(calls).toEqual(["gen:203.0.113.7:2026-12-30"]);
+  });
+
+  it("blocks a fresh IP once the global daily budget is used up", async () => {
+    const { increment } = counter({ "runs:global:2026-12-30": 25 });
+    const r = await checkDailyLimits(increment, "198.51.100.9", now, {
+      perIp: 10,
+      global: 25,
+    });
+    expect(r).toEqual({ allowed: false, blockedBy: "global" });
+  });
+
+  it("uses one per-IP bucket for every route, so the cap is per visitor", async () => {
+    const { increment, calls } = counter({});
+    await checkDailyLimits(increment, "203.0.113.7", now, { perIp: 10, global: 25 });
+    await checkDailyLimits(increment, "203.0.113.7", now, { perIp: 10, global: 25 });
+    expect(calls.filter((k) => k.startsWith("gen:"))).toEqual([
+      "gen:203.0.113.7:2026-12-30",
+      "gen:203.0.113.7:2026-12-30",
+    ]);
+  });
+
+  it("skips both limits for an unknown IP (local dev, not the public surface)", async () => {
+    const { increment, calls } = counter({});
+    const r = await checkDailyLimits(increment, "unknown", now, {
+      perIp: 10,
+      global: 25,
+    });
+    expect(r).toEqual({ allowed: true, blockedBy: null });
+    expect(calls).toEqual([]);
+  });
+
+  it("fails OPEN when the counter store is down", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await checkDailyLimits(
+      async () => {
+        throw new Error("db down");
+      },
+      "203.0.113.7",
+      now,
+      { perIp: 10, global: 25 },
+    );
+    expect(r).toEqual({ allowed: true, blockedBy: null });
+    spy.mockRestore();
   });
 });
