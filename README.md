@@ -83,7 +83,7 @@ The app never imports `@openai/codex-sdk`. It inserts a job row, fires a fire-an
 
 <br>
 
-This is the part that matters for an OpenAI hackathon: not a thin wrapper, but deep, multi-agent use of `@openai/codex-sdk` (v0.133):
+This is the part that matters for an OpenAI hackathon: not a thin wrapper, but deep, multi-agent use of `@openai/codex-sdk` (v0.180):
 
 - **5 specialized agents**, each with its own prompt, schema, and tool set, orchestrated end-to-end (not one mega-prompt).
 - **Live `web_search` + network access** on the Research, Brand, and Pitch agents to fetch real page content.

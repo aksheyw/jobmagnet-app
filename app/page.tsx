@@ -30,6 +30,12 @@ export default function Home() {
             How it works
           </a>
           <Link
+            href="/gallery"
+            className="text-sm text-slate-500 hover:text-slate-800 transition-colors"
+          >
+            Gallery
+          </Link>
+          <Link
             href="/start"
             className={cn(buttonVariants({ size: "sm" }))}
           >
