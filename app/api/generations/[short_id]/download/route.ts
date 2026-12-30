@@ -49,6 +49,33 @@ async function underDownloadCap(
 }
 
 /**
+ * Read the portfolio and apply the access rules. Returns what the redirect
+ * needs, or the error response to send.
+ */
+async function loadDownloadable(
+  supabase: ReturnType<typeof createSupabaseAdmin>,
+  shortId: string,
+): Promise<{ jobId: string; storedUrl: string } | NextResponse> {
+  const { data: gen, error } = await supabase
+    .from("generations")
+    .select("id, job_id, pitch_section, pitch_reviewed, zip_url")
+    .eq("short_id", shortId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (error) {
+    console.error("download: generations read failed", error);
+    return fail(500, "failed to read generation");
+  }
+  if (!gen) return fail(404, "generation not found");
+  if (!gen.job_id || !gen.zip_url) return fail(404, "no download for this portfolio");
+  if (gen.pitch_section != null && !gen.pitch_reviewed) {
+    return fail(403, "review the pitch before downloading");
+  }
+  return { jobId: gen.job_id as string, storedUrl: gen.zip_url as string };
+}
+
+/**
  * GET /api/generations/<short_id>/download — redirect to a fresh download link.
  *
  * The link stored in `zip_url` was signed once and expires after 7 days. This
@@ -65,22 +92,9 @@ export async function GET(
   if (!SHORT_ID_REGEX.test(short_id)) return fail(400, "invalid short_id");
 
   const supabase = createSupabaseAdmin();
-  const { data: gen, error } = await supabase
-    .from("generations")
-    .select("id, job_id, pitch_section, pitch_reviewed, zip_url")
-    .eq("short_id", short_id)
-    .is("deleted_at", null)
-    .maybeSingle();
-
-  if (error) {
-    console.error("download: generations read failed", error);
-    return fail(500, "failed to read generation");
-  }
-  if (!gen) return fail(404, "generation not found");
-  if (!gen.job_id || !gen.zip_url) return fail(404, "no download for this portfolio");
-  if (gen.pitch_section != null && !gen.pitch_reviewed) {
-    return fail(403, "review the pitch before downloading");
-  }
+  const found = await loadDownloadable(supabase, short_id);
+  if (found instanceof NextResponse) return found;
+  const { jobId, storedUrl } = found;
 
   const now = new Date();
   if (!(await underDownloadCap(supabase, getClientIp(req.headers), now))) {
@@ -90,10 +104,9 @@ export async function GET(
     );
   }
 
-  const jobId = gen.job_id as string;
   try {
     const url = await requestFreshDownloadUrl(jobId);
-    if (!isExpectedDownloadUrl(url, gen.zip_url as string, jobId)) {
+    if (!isExpectedDownloadUrl(url, storedUrl, jobId)) {
       throw new DownloadLinkError("engine returned an unexpected download link");
     }
     const res = NextResponse.redirect(url, 302);
@@ -101,6 +114,8 @@ export async function GET(
     return res;
   } catch (err) {
     if (err instanceof DownloadLinkError && err.status === 404) {
+      // Also what an engine without /sign-download, or a wrong engine URL, returns.
+      console.error("download: engine has no zip for this job", { short_id, jobId });
       return fail(404, "the download file is no longer available");
     }
     console.error("download: could not get a fresh link", {

@@ -78,6 +78,8 @@ export function isExpectedDownloadUrl(
     const stored = new URL(storedUrl);
     return (
       fresh.protocol === "https:" &&
+      fresh.username === "" &&
+      fresh.password === "" &&
       fresh.origin === stored.origin &&
       fresh.pathname === `/download/${encodeURIComponent(jobId)}`
     );

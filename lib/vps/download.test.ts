@@ -22,6 +22,9 @@ describe("isExpectedDownloadUrl", () => {
   it("rejects plain http", () => {
     expect(isExpectedDownloadUrl("http://engine.example.test/download/job-1", "http://engine.example.test/download/job-1", "job-1")).toBe(false);
   });
+  it("rejects a link that carries a user name or password", () => {
+    expect(isExpectedDownloadUrl("https://a:b@engine.example.test/download/job-1", stored, "job-1")).toBe(false);
+  });
   it("rejects text that is not a URL", () => {
     expect(isExpectedDownloadUrl("not a url", stored, "job-1")).toBe(false);
   });
