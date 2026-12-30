@@ -20,6 +20,12 @@ export const GEN_DAILY_LIMIT = Number(process.env.RATE_LIMIT_GEN_PER_DAY) || 10;
 export const GEN_GLOBAL_DAILY_LIMIT =
   Number(process.env.RATE_LIMIT_GEN_GLOBAL_PER_DAY) || 25;
 
+// Downloads per visitor per UTC day. A download costs no model run, so this is far
+// looser than the generation caps. It stops one visitor hammering the engine.
+// Override with RATE_LIMIT_DOWNLOAD_PER_DAY.
+export const DOWNLOAD_DAILY_LIMIT =
+  Number(process.env.RATE_LIMIT_DOWNLOAD_PER_DAY) || 60;
+
 // TTL on a daily counter row: comfortably covers the 24h window plus a cleanup grace.
 export const RATE_LIMIT_TTL_SECONDS = 60 * 60 * 48;
 

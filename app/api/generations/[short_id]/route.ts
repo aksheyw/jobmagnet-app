@@ -77,8 +77,13 @@ export async function GET(
     pitch_stance = (jobRow?.pitch_stance ?? null) as string | null;
   }
 
+  // The stored zip_url is a signed engine link. Do not hand it out: it would let a
+  // caller skip the pitch gate, and it expires. Point at our own download route,
+  // which checks the gate and signs a fresh link per click.
+  const zip_url = gen.zip_url ? `/api/generations/${short_id}/download` : null;
+
   return NextResponse.json({
     ok: true,
-    generation: { ...gen, codex_usage, pitch_stance },
+    generation: { ...gen, zip_url, codex_usage, pitch_stance },
   });
 }
