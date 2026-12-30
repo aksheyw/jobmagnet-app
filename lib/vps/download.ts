@@ -46,9 +46,8 @@ export async function requestFreshDownloadUrl(jobId: string): Promise<string> {
       throw new DownloadLinkError(`engine /sign-download returned ${res.status}`, res.status);
     }
     const parsed = ResponseSchema.safeParse(await res.json());
-    // Only ever redirect a visitor to the engine's own download route.
-    if (!parsed.success || !parsed.data.url.startsWith(`${VPS_BASE_URL}/download/`)) {
-      throw new DownloadLinkError("engine returned an unexpected download link");
+    if (!parsed.success) {
+      throw new DownloadLinkError("engine returned an unexpected response");
     }
     return parsed.data.url;
   } catch (err) {
@@ -60,5 +59,29 @@ export async function requestFreshDownloadUrl(jobId: string): Promise<string> {
     );
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * True when a fresh link is safe to redirect a visitor to: same origin as the
+ * link stored for this portfolio at generation time, and the download path of
+ * this exact job. Guards against redirecting anywhere else if the engine's
+ * answer is ever wrong.
+ */
+export function isExpectedDownloadUrl(
+  freshUrl: string,
+  storedUrl: string,
+  jobId: string,
+): boolean {
+  try {
+    const fresh = new URL(freshUrl);
+    const stored = new URL(storedUrl);
+    return (
+      fresh.protocol === "https:" &&
+      fresh.origin === stored.origin &&
+      fresh.pathname === `/download/${encodeURIComponent(jobId)}`
+    );
+  } catch {
+    return false;
   }
 }

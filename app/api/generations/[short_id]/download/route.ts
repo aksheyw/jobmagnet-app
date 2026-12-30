@@ -1,6 +1,18 @@
 import { NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase/server";
-import { DownloadLinkError, requestFreshDownloadUrl } from "@/lib/vps/download";
+import {
+  DownloadLinkError,
+  isExpectedDownloadUrl,
+  requestFreshDownloadUrl,
+} from "@/lib/vps/download";
+import {
+  checkRateLimit,
+  dailyBucketKey,
+  getClientIp,
+  secondsUntilNextUtcDay,
+  DOWNLOAD_DAILY_LIMIT,
+  RATE_LIMIT_TTL_SECONDS,
+} from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -8,6 +20,32 @@ const SHORT_ID_REGEX = /^[a-zA-Z0-9_-]{4,32}$/;
 
 function fail(status: number, error: string) {
   return NextResponse.json({ ok: false, error }, { status });
+}
+
+/**
+ * Per-visitor daily cap. The demo links are public, so without it one visitor
+ * could hammer the engine through this route. Skipped for an unknown IP (local
+ * dev) and fails open, the same as the generation caps.
+ */
+async function underDownloadCap(
+  supabase: ReturnType<typeof createSupabaseAdmin>,
+  ip: string,
+  now: Date,
+): Promise<boolean> {
+  if (ip === "unknown") return true;
+  const limit = await checkRateLimit(
+    async (key) => {
+      const { data, error } = await supabase.rpc("increment_rate_limit", {
+        p_key: key,
+        p_ttl_seconds: RATE_LIMIT_TTL_SECONDS,
+      });
+      if (error) throw error;
+      return Number(data);
+    },
+    dailyBucketKey("dl", ip, now),
+    DOWNLOAD_DAILY_LIMIT,
+  );
+  return limit.allowed;
 }
 
 /**
@@ -20,7 +58,7 @@ function fail(status: number, error: string) {
  * not only in the editor UI.
  */
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ short_id: string }> },
 ) {
   const { short_id } = await params;
@@ -44,8 +82,20 @@ export async function GET(
     return fail(403, "review the pitch before downloading");
   }
 
+  const now = new Date();
+  if (!(await underDownloadCap(supabase, getClientIp(req.headers), now))) {
+    return NextResponse.json(
+      { ok: false, error: "too many downloads today, try again tomorrow" },
+      { status: 429, headers: { "Retry-After": String(secondsUntilNextUtcDay(now)) } },
+    );
+  }
+
+  const jobId = gen.job_id as string;
   try {
-    const url = await requestFreshDownloadUrl(gen.job_id as string);
+    const url = await requestFreshDownloadUrl(jobId);
+    if (!isExpectedDownloadUrl(url, gen.zip_url as string, jobId)) {
+      throw new DownloadLinkError("engine returned an unexpected download link");
+    }
     const res = NextResponse.redirect(url, 302);
     res.headers.set("Cache-Control", "private, no-store");
     return res;

@@ -8,8 +8,14 @@ const requestFreshDownloadUrl = vi.fn(
   async (jobId: string) => `https://engine.example.test/download/${jobId}?exp=1&sig=abc`,
 );
 
+const counts: Record<string, number> = {};
+
 vi.mock("@/lib/supabase/server", () => ({
   createSupabaseAdmin: () => ({
+    rpc: async (_fn: string, args: { p_key: string }) => {
+      counts[args.p_key] = (counts[args.p_key] ?? 0) + 1;
+      return { data: counts[args.p_key], error: null };
+    },
     from: () => ({
       select: () => ({
         eq: () => ({ is: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }),
@@ -18,25 +24,25 @@ vi.mock("@/lib/supabase/server", () => ({
   }),
 }));
 
-vi.mock("@/lib/vps/download", () => {
-  class DownloadLinkError extends Error {
-    constructor(message: string, public readonly status?: number) {
-      super(message);
-    }
-  }
+vi.mock("@/lib/vps/download", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/vps/download")>();
   return {
-    DownloadLinkError,
+    ...actual,
     requestFreshDownloadUrl: (jobId: string) => requestFreshDownloadUrl(jobId),
   };
 });
 
 import { GET } from "./route";
 import { DownloadLinkError } from "@/lib/vps/download";
+import { dailyBucketKey, DOWNLOAD_DAILY_LIMIT } from "@/lib/rate-limit";
 
-function call(shortId: string) {
-  return GET(new Request(`https://example.test/api/generations/${shortId}/download`), {
-    params: Promise.resolve({ short_id: shortId }),
-  });
+function call(shortId: string, ip = "203.0.113.7") {
+  return GET(
+    new Request(`https://example.test/api/generations/${shortId}/download`, {
+      headers: { "x-forwarded-for": ip },
+    }),
+    { params: Promise.resolve({ short_id: shortId }) },
+  );
 }
 
 const reviewed = {
@@ -49,6 +55,7 @@ const reviewed = {
 
 beforeEach(() => {
   row = { ...reviewed };
+  for (const k of Object.keys(counts)) delete counts[k];
   requestFreshDownloadUrl.mockClear();
 });
 
@@ -94,6 +101,36 @@ describe("GET /api/generations/<short_id>/download", () => {
   it("returns 404 when the engine no longer has the zip file", async () => {
     requestFreshDownloadUrl.mockRejectedValueOnce(new DownloadLinkError("gone", 404));
     expect((await call("abcd1234")).status).toBe(404);
+  });
+
+  it("returns 429 for a visitor over the daily download cap, and asks for no link", async () => {
+    counts[dailyBucketKey("dl", "203.0.113.7", new Date())] = DOWNLOAD_DAILY_LIMIT;
+    const res = await call("dNfNbTswsb");
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toMatch(/^\d+$/);
+    expect(requestFreshDownloadUrl).not.toHaveBeenCalled();
+    // Another visitor is not affected.
+    expect((await call("dNfNbTswsb", "198.51.100.9")).status).toBe(302);
+  });
+
+  it("refuses to redirect to a link on another host", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    requestFreshDownloadUrl.mockResolvedValueOnce(
+      "https://evil.example.test/download/job-1?exp=1&sig=abc",
+    );
+    const res = await call("dNfNbTswsb");
+    expect(res.status).toBe(502);
+    expect(res.headers.get("location")).toBeNull();
+    spy.mockRestore();
+  });
+
+  it("refuses to redirect to another job's download", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    requestFreshDownloadUrl.mockResolvedValueOnce(
+      "https://engine.example.test/download/job-2?exp=1&sig=abc",
+    );
+    expect((await call("dNfNbTswsb")).status).toBe(502);
+    spy.mockRestore();
   });
 
   it("returns 502 when the engine is unreachable", async () => {
